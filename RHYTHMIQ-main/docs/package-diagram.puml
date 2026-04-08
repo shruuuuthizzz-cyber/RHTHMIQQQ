@@ -1,0 +1,135 @@
+@startuml
+title RHYTHMIQ Package Diagram
+
+left to right direction
+skinparam shadowing false
+skinparam packageStyle rectangle
+skinparam linetype ortho
+hide stereotypes
+
+package "Frontend" as frontend {
+  package "src" as frontend_src {
+    [App.js] as app
+
+    package "pages" as pages {
+      [AuthPage]
+      [GoogleAuthPage]
+      [AdminLoginPage]
+      [HomePage]
+      [SearchPage]
+      [LibraryPage]
+      [PlaylistPage]
+      [ArtistPage]
+      [AlbumPage]
+      [DNAPage]
+      [LyraPage]
+      [AdminPage]
+      [AdminUsersPage]
+    }
+
+    package "components" as components {
+      [SongCard]
+      [SongDeepDive]
+
+      package "layout" as layout {
+        [Sidebar]
+        [PlayerBar]
+      }
+
+      package "ui" as ui {
+        [Reusable UI primitives]
+      }
+    }
+
+    package "lib" as lib {
+      [api.js]
+      [AuthContext.js]
+      [PlayerContext.js]
+      [offlineDownloads.js]
+      [utils.js]
+    }
+
+    package "hooks" as hooks {
+      [useSpeechRecognition.js]
+      [use-toast.js]
+    }
+  }
+}
+
+package "Backend" as backend {
+  [server.py] as server
+  [database.py] as database
+  [models.py] as models
+  [supabase_client.py] as supabase
+  [sample_data.py] as sample_data
+  [create_admin_users.py] as admin_seed
+
+  package "alembic" as migrations {
+    [env.py]
+    [versions/*]
+  }
+}
+
+database "SQLite / PostgreSQL" as app_db
+
+cloud "External Services" as external {
+  [Spotify API]
+  [YouTube Data / yt-dlp]
+  [Google OAuth]
+  [OpenAI / LYRA provider]
+  [Brevo Email]
+  [Supabase Auth]
+}
+
+app --> pages
+app --> layout
+app --> lib
+app --> ui
+
+pages --> [api.js]
+pages --> [AuthContext.js]
+pages --> [PlayerContext.js]
+pages --> [SongCard]
+pages --> [SongDeepDive]
+pages --> hooks
+layout --> [PlayerContext.js]
+layout --> [AuthContext.js]
+hooks --> [api.js]
+
+[api.js] --> server : HTTP /api
+[AuthContext.js] --> [api.js]
+[PlayerContext.js] --> [api.js]
+[offlineDownloads.js] ..> [api.js]
+
+server --> database
+server --> models
+server --> supabase
+server --> sample_data
+server --> app_db
+server --> [Spotify API]
+server --> [YouTube Data / yt-dlp]
+server --> [Google OAuth]
+server --> [OpenAI / LYRA provider]
+server --> [Brevo Email]
+server --> [Supabase Auth]
+
+database --> app_db
+models --> database
+supabase --> [Supabase Auth]
+admin_seed --> models
+admin_seed --> database
+migrations --> database
+migrations --> models
+
+note bottom of server
+  FastAPI entrypoint exposes auth, Spotify,
+  YouTube, playlists, likes, ratings,
+  listening history, DNA, LYRA, and admin APIs.
+end note
+
+note bottom of app
+  React router coordinates user, library,
+  search, DNA, LYRA, and admin experiences.
+end note
+
+@enduml

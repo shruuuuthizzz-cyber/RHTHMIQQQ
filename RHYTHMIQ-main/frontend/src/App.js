@@ -6,7 +6,7 @@
     import { Sidebar } from '@/components/layout/Sidebar';
     import { PlayerBar } from '@/components/layout/PlayerBar';
     import { Toaster } from '@/components/ui/sonner';
-    import { Home, Search, Library, BarChart3, MessageCircle } from 'lucide-react';
+    import { Home, Search, Library, MessageCircle } from 'lucide-react';
 
     const adminMode = process.env.REACT_APP_ADMIN_MODE === 'true';
 
@@ -19,7 +19,6 @@
     const PlaylistPage = React.lazy(() => import('@/pages/PlaylistPage'));
     const ArtistPage = React.lazy(() => import('@/pages/ArtistPage'));
     const AlbumPage = React.lazy(() => import('@/pages/AlbumPage'));
-    const DNAPage = React.lazy(() => import('@/pages/DNAPage'));
     const LyraPage = React.lazy(() => import('@/pages/LyraPage'));
     const AdminPage = React.lazy(() => import('@/pages/AdminPage'));
 
@@ -54,7 +53,6 @@
         { to: '/', icon: Home, label: 'Home' },
         { to: '/search', icon: Search, label: 'Search' },
         { to: '/library', icon: Library, label: 'Library' },
-        { to: '/dna', icon: BarChart3, label: 'DNA' },
         { to: '/lyra', icon: MessageCircle, label: 'LYRA' },
       ];
 
@@ -128,7 +126,6 @@
                   <Route path="/playlist/:id" element={<PlaylistPage />} />
                   <Route path="/artist/:id" element={<ArtistPage />} />
                   <Route path="/album/:id" element={<AlbumPage />} />
-                  <Route path="/dna" element={<DNAPage />} />
                   <Route path="/lyra" element={<LyraPage />} />
                   <Route path="*" element={<Navigate to="/" replace />} />
                 </Routes>

@@ -32,6 +32,12 @@ api.interceptors.response.use(
       localStorage.removeItem('rhythmiq_user');
       window.location.href = adminMode ? '/admin/login' : '/auth';
     }
+    const detailText = typeof err.response?.data?.detail === 'string' ? err.response.data.detail.toLowerCase() : '';
+    if (err.response?.status === 403 && detailText.includes('banned')) {
+      localStorage.removeItem('rhythmiq_token');
+      localStorage.removeItem('rhythmiq_user');
+      window.location.href = '/auth';
+    }
     // Attach detailed error messages for network errors
     if (!err.response) {
       err.message = err.message || 'Network error. Make sure the backend server is running on port 8000.';
@@ -176,6 +182,9 @@ export const adminAPI = {
   getUserStatistics: () => api.get('/admin/user-statistics'),
   getLoginHistory: (userId = null) => api.get('/admin/login-history', { params: userId ? { user_id: userId } : {} }),
   sendRecommendation: (data) => api.post('/admin/recommendations', data),
+  banUser: (userId) => api.post(`/admin/users/${userId}/ban`),
+  unbanUser: (userId) => api.post(`/admin/users/${userId}/unban`),
+  deleteUser: (userId) => api.delete(`/admin/users/${userId}`),
 };
 
 export const userRecommendationsAPI = {

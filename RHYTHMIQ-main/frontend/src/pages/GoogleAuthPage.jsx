@@ -19,6 +19,7 @@ export default function GoogleAuthPage() {
   const { googleLogin } = useAuth();
   const navigate = useNavigate();
   const hostname = typeof window !== 'undefined' ? window.location.hostname : '';
+  const isLoopbackIpHost = ['127.0.0.1', '::1', '[::1]'].includes(hostname);
   const isPreviewHost = ['loca.lt', 'localtunnel.me', 'trycloudflare.com'].some((domain) => hostname.endsWith(domain));
   const canUseGoogleLogin = Boolean(googleClientId) && !isPreviewHost;
 
@@ -49,6 +50,13 @@ export default function GoogleAuthPage() {
   }, []);
 
   useEffect(() => {
+    if (canUseGoogleLogin && isLoopbackIpHost && typeof window !== 'undefined') {
+      const nextUrl = new URL(window.location.href);
+      nextUrl.hostname = 'localhost';
+      window.location.replace(nextUrl.toString());
+      return;
+    }
+
     if (isPreviewHost) {
       setError('Google login is disabled on temporary preview links. Use email/password for this preview.');
       return;
@@ -117,7 +125,7 @@ export default function GoogleAuthPage() {
     return () => {
       script.onload = null;
     };
-  }, [googleLogin, isPreviewHost, navigate, isMobile]);
+  }, [canUseGoogleLogin, googleLogin, isLoopbackIpHost, isPreviewHost, navigate, isMobile]);
 
   return (
     <div className="min-h-screen flex items-center justify-center relative overflow-hidden">
@@ -182,8 +190,17 @@ export default function GoogleAuthPage() {
 
           <div className="mb-6">
             <p className="text-xs md:text-sm uppercase tracking-[0.22em] text-zinc-500 mb-4 text-center">Sign in with</p>
-            {canUseGoogleLogin ? (
+            {canUseGoogleLogin && !isLoopbackIpHost ? (
               <div ref={googleButtonRef} className="flex justify-center" />
+            ) : isLoopbackIpHost ? (
+              <div className="text-center p-4 md:p-6 rounded-lg bg-primary/10 border border-primary/20">
+                <p className="text-xs md:text-sm text-primary mb-2">
+                  Redirecting to `localhost` for Google sign-in
+                </p>
+                <p className="text-xs text-zinc-300">
+                  Google treats `127.0.0.1` and `localhost` as different origins, so RHYTHMIQ uses `localhost` for local Google auth.
+                </p>
+              </div>
             ) : (
               <div className="text-center p-4 md:p-6 rounded-lg bg-white/5 border border-white/10">
                 <p className="text-xs md:text-sm text-zinc-400 mb-2">

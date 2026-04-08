@@ -25,6 +25,7 @@ class User(Base):
     password_hash = Column(String(255), nullable=False)
     avatar_url = Column(String(500), nullable=True)
     country = Column(String(100), nullable=True)
+    is_banned = Column(Boolean, default=False, nullable=False)
     created_at = Column(DateTime(timezone=True), default=utc_now)
 
     playlists = relationship('Playlist', back_populates='user', cascade='all, delete-orphan')

@@ -1,10 +1,10 @@
 import React, { useState, useEffect } from 'react';
 import { motion } from 'framer-motion';
-import { playlistAPI, likesAPI } from '@/lib/api';
+import { playlistAPI, likesAPI, historyAPI } from '@/lib/api';
 import { deleteOfflineDownload, listOfflineDownloads, OFFLINE_DOWNLOADS_UPDATED_EVENT } from '@/lib/offlineDownloads';
 import { usePlayer } from '@/lib/PlayerContext';
 import { useNavigate } from 'react-router-dom';
-import { Plus, Heart, Music, ListMusic, MoreHorizontal, Trash2, Play, Download, WifiOff } from 'lucide-react';
+import { Plus, Heart, Music, ListMusic, MoreHorizontal, Trash2, Play, Download, WifiOff, Clock3 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
@@ -14,6 +14,7 @@ import { toast } from '@/components/ui/sonner';
 export default function LibraryPage() {
   const [playlists, setPlaylists] = useState([]);
   const [likedSongs, setLikedSongs] = useState([]);
+  const [listenedHistory, setListenedHistory] = useState([]);
   const [downloadedSongs, setDownloadedSongs] = useState([]);
   const [newPlaylistName, setNewPlaylistName] = useState('');
   const [dialogOpen, setDialogOpen] = useState(false);
@@ -36,13 +37,15 @@ export default function LibraryPage() {
 
   const loadData = async () => {
     try {
-      const [plRes, likedRes, offlineDownloads] = await Promise.all([
+      const [plRes, likedRes, historyRes, offlineDownloads] = await Promise.all([
         playlistAPI.getAll(),
         likesAPI.getAll(),
+        historyAPI.getAll(100),
         listOfflineDownloads(),
       ]);
       setPlaylists(plRes.data);
       setLikedSongs(likedRes.data);
+      setListenedHistory(historyRes.data || []);
       setDownloadedSongs(offlineDownloads);
     } catch (e) {
       console.error('Library load error', e);
@@ -115,6 +118,30 @@ export default function LibraryPage() {
     playTrack(track, trackList);
   };
 
+  const playHistorySong = (song) => {
+    const track = {
+      id: song.spotify_track_id,
+      name: song.track_name,
+      artists: [{ name: song.artist_name }],
+      album: { name: song.album_name || '', images: [{ url: song.album_image || '' }] },
+      duration_ms: song.duration_ms,
+      artist_name: song.artist_name,
+      album_image: song.album_image,
+      genre: song.genre,
+    };
+    const trackList = listenedHistory.map((entry) => ({
+      id: entry.spotify_track_id,
+      name: entry.track_name,
+      artists: [{ name: entry.artist_name }],
+      album: { name: entry.album_name || '', images: [{ url: entry.album_image || '' }] },
+      duration_ms: entry.duration_ms,
+      artist_name: entry.artist_name,
+      album_image: entry.album_image,
+      genre: entry.genre,
+    }));
+    playTrack(track, trackList);
+  };
+
   const removeDownloadedSong = async (downloadId) => {
     try {
       await deleteOfflineDownload(downloadId);
@@ -131,6 +158,16 @@ export default function LibraryPage() {
       ? `${Math.floor(durationMs / 60000)}:${String(Math.floor((durationMs % 60000) / 1000)).padStart(2, '0')}`
       : '--:--'
   );
+
+  const formatPlayedAt = (value) => {
+    if (!value) return 'Recently';
+    return new Date(value).toLocaleString([], {
+      month: 'short',
+      day: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  };
 
   const item = {
     hidden: { opacity: 0, y: 12 },
@@ -194,6 +231,13 @@ export default function LibraryPage() {
           className={`px-5 py-2 rounded-full text-sm font-medium transition-colors duration-200 ${activeTab === 'downloads' ? 'bg-white text-black' : 'bg-white/5 text-white hover:bg-white/10'}`}
         >
           <Download className="w-4 h-4 inline mr-2" />Downloaded Songs ({downloadedSongs.length})
+        </button>
+        <button
+          data-testid="tab-history-songs"
+          onClick={() => setActiveTab('history')}
+          className={`px-5 py-2 rounded-full text-sm font-medium transition-colors duration-200 ${activeTab === 'history' ? 'bg-white text-black' : 'bg-white/5 text-white hover:bg-white/10'}`}
+        >
+          <Clock3 className="w-4 h-4 inline mr-2" />Listening History ({listenedHistory.length})
         </button>
       </div>
 
@@ -319,6 +363,50 @@ export default function LibraryPage() {
             <div className="text-center py-16">
               <Download className="w-12 h-12 text-zinc-600 mx-auto mb-4" />
               <p className="text-muted-foreground">No offline downloads yet. Download a song from the player to see it here.</p>
+            </div>
+          )}
+        </div>
+      )}
+
+      {activeTab === 'history' && (
+        <div className="space-y-2">
+          {listenedHistory.map((song, idx) => (
+            <motion.div
+              key={song.id}
+              initial={{ opacity: 0, x: -10 }}
+              animate={{ opacity: 1, x: 0 }}
+              transition={{ delay: idx * 0.03 }}
+              data-testid={`history-song-${song.id}`}
+              className="flex items-center gap-4 p-3 rounded-lg hover:bg-white/5 transition-colors duration-200 group cursor-pointer"
+              onClick={() => playHistorySong(song)}
+            >
+              <span className="text-sm text-zinc-600 w-6 text-right group-hover:hidden">{idx + 1}</span>
+              <Play className="w-4 h-4 text-white hidden group-hover:block w-6" />
+              {song.album_image ? (
+                <img src={song.album_image} alt="" className="w-10 h-10 rounded object-cover" />
+              ) : (
+                <div className="w-10 h-10 rounded bg-white/5 flex items-center justify-center">
+                  <Music className="w-4 h-4 text-zinc-500" />
+                </div>
+              )}
+              <div className="flex-1 min-w-0">
+                <p className="text-sm font-medium truncate">{song.track_name}</p>
+                <p className="text-xs text-muted-foreground truncate">{song.artist_name}</p>
+                <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-zinc-500">
+                  <span>{formatPlayedAt(song.played_at)}</span>
+                  <span>{song.play_duration ? `${song.play_duration}s played` : 'Play started'}</span>
+                  <span className={song.skipped ? 'text-amber-300' : 'text-emerald-300'}>
+                    {song.skipped ? 'Skipped early' : 'Finished / strong listen'}
+                  </span>
+                </div>
+              </div>
+              <p className="text-xs text-muted-foreground">{song.genre || 'No genre'}</p>
+            </motion.div>
+          ))}
+          {listenedHistory.length === 0 && (
+            <div className="text-center py-16">
+              <Clock3 className="w-12 h-12 text-zinc-600 mx-auto mb-4" />
+              <p className="text-muted-foreground">No listening history yet. Play a few songs and they will show up here.</p>
             </div>
           )}
         </div>

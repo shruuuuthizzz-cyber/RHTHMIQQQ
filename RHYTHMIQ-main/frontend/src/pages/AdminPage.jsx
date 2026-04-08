@@ -11,6 +11,7 @@ import { toast } from '@/components/ui/sonner';
 import { parseErrorDetail } from '@/lib/utils';
 import {
   Activity,
+  BarChart3,
   Clock,
   Heart,
   LogIn,
@@ -43,6 +44,7 @@ export default function AdminPage() {
   });
   const [loadingRecommendations, setLoadingRecommendations] = useState(false);
   const [sendingKey, setSendingKey] = useState('');
+  const [userActionKey, setUserActionKey] = useState('');
   const [databaseTables, setDatabaseTables] = useState([]);
   const [databaseMeta, setDatabaseMeta] = useState(null);
 
@@ -89,6 +91,10 @@ export default function AdminPage() {
     () => statistics.find((entry) => entry.id === selectedUserId),
     [statistics, selectedUserId],
   );
+  const selectedMusicDna = selectedStats?.music_dna || null;
+  const selectedGenres = Object.entries(selectedMusicDna?.genre_breakdown || {});
+  const selectedMoods = Object.entries(selectedMusicDna?.mood_breakdown || {});
+  const selectedArtists = selectedMusicDna?.top_artists || [];
 
   const selectedLoginHistory = useMemo(
     () => loginHistory.filter((entry) => entry.user_id === selectedUserId).slice(0, 8),
@@ -145,7 +151,13 @@ export default function AdminPage() {
         return detail && !detail.is_admin;
       });
 
-      setSelectedUserId((current) => current || firstNonAdminWithTaste?.id || firstNonAdmin?.id || nextStats[0]?.id || null);
+      setSelectedUserId((current) => {
+        const currentStillExists = current && nextStats.some((entry) => entry.id === current);
+        if (currentStillExists) {
+          return current;
+        }
+        return firstNonAdminWithTaste?.id || firstNonAdmin?.id || nextStats[0]?.id || null;
+      });
     } catch (err) {
       console.error(err);
       const errorMsg = parseErrorDetail(err.response?.data?.detail) || 'Failed to load admin dashboard';
@@ -169,7 +181,15 @@ export default function AdminPage() {
         listenerMatches: [],
         similarArtistTracks: [],
       });
-      toast.error(parseErrorDetail(err.response?.data?.detail) || 'Failed to load collaborative recommendations');
+
+      const status = err.response?.status;
+      const detail = parseErrorDetail(err.response?.data?.detail);
+      if (status === 404) {
+        setSelectedUserId((current) => (current === userId ? null : current));
+        return;
+      }
+
+      toast.error(detail || 'Failed to load collaborative recommendations');
     } finally {
       setLoadingRecommendations(false);
     }
@@ -277,6 +297,61 @@ export default function AdminPage() {
     navigate('/admin/login', { replace: true });
   };
 
+  const banSelectedUser = async () => {
+    if (!selectedUser || !window.confirm(`Ban ${selectedUser.username}? They will no longer be able to sign in.`)) {
+      return;
+    }
+
+    setUserActionKey(`ban:${selectedUser.id}`);
+    try {
+      await adminAPI.banUser(selectedUser.id);
+      toast.success(`${selectedUser.username} has been banned`);
+      await loadAdminData();
+    } catch (err) {
+      console.error(err);
+      toast.error(parseErrorDetail(err.response?.data?.detail) || 'Failed to ban user');
+    } finally {
+      setUserActionKey('');
+    }
+  };
+
+  const unbanSelectedUser = async () => {
+    if (!selectedUser) {
+      return;
+    }
+
+    setUserActionKey(`unban:${selectedUser.id}`);
+    try {
+      await adminAPI.unbanUser(selectedUser.id);
+      toast.success(`${selectedUser.username} has been unbanned`);
+      await loadAdminData();
+    } catch (err) {
+      console.error(err);
+      toast.error(parseErrorDetail(err.response?.data?.detail) || 'Failed to unban user');
+    } finally {
+      setUserActionKey('');
+    }
+  };
+
+  const deleteSelectedUser = async () => {
+    if (!selectedUser || !window.confirm(`Delete ${selectedUser.username}? This will permanently remove their account, playlists, likes, history, and recommendations.`)) {
+      return;
+    }
+
+    setUserActionKey(`delete:${selectedUser.id}`);
+    try {
+      await adminAPI.deleteUser(selectedUser.id);
+      toast.success(`${selectedUser.username} has been deleted`);
+      setSelectedUserId(null);
+      await loadAdminData();
+    } catch (err) {
+      console.error(err);
+      toast.error(parseErrorDetail(err.response?.data?.detail) || 'Failed to delete user');
+    } finally {
+      setUserActionKey('');
+    }
+  };
+
   const normalizeText = (value, fallback = '') => {
     if (typeof value === 'string') {
       return value;
@@ -303,6 +378,23 @@ export default function AdminPage() {
     }
 
     return String(value);
+  };
+
+  const renderDnaMetricList = (items, emptyMessage, suffix = '%') => {
+    if (!items.length) {
+      return <p className="text-sm text-muted-foreground">{emptyMessage}</p>;
+    }
+
+    return (
+      <div className="space-y-2">
+        {items.slice(0, 5).map(([name, value]) => (
+          <div key={name} className="flex items-center justify-between gap-3 rounded-lg bg-white/5 px-3 py-2">
+            <span className="text-sm capitalize truncate">{name}</span>
+            <span className="text-xs font-medium text-muted-foreground">{value}{suffix}</span>
+          </div>
+        ))}
+      </div>
+    );
   };
 
   const renderRecommendationList = ({
@@ -477,7 +569,14 @@ export default function AdminPage() {
                   >
                     <div className="flex items-start justify-between gap-3">
                       <div className="min-w-0">
-                        <p className="text-sm font-medium truncate">{entry.username}</p>
+                        <div className="flex items-center gap-2 min-w-0">
+                          <p className="text-sm font-medium truncate">{entry.username}</p>
+                          {usersById[entry.id]?.is_banned && (
+                            <span className="rounded-full bg-red-500/15 px-2 py-0.5 text-[10px] uppercase tracking-wider text-red-300">
+                              Banned
+                            </span>
+                          )}
+                        </div>
                         <p className="text-xs text-muted-foreground truncate">{entry.email}</p>
                       </div>
                       <div className="text-right text-xs text-muted-foreground">
@@ -504,7 +603,14 @@ export default function AdminPage() {
                         <User className="w-6 h-6 text-primary" />
                       </div>
                       <div>
-                        <h2 className="text-xl font-semibold">{selectedUser.username}</h2>
+                        <div className="flex items-center gap-2">
+                          <h2 className="text-xl font-semibold">{selectedUser.username}</h2>
+                          {selectedUser.is_banned && (
+                            <span className="rounded-full bg-red-500/15 px-2.5 py-1 text-[11px] uppercase tracking-wider text-red-300">
+                              Banned
+                            </span>
+                          )}
+                        </div>
                         <p className="text-sm text-muted-foreground flex items-center gap-2">
                           <Mail className="w-4 h-4" />
                           Login ID: {selectedUser.email}
@@ -512,7 +618,36 @@ export default function AdminPage() {
                       </div>
                     </div>
                     <div className="text-sm text-muted-foreground">
-                      Joined {formatDate(selectedUser.created_at)}
+                      <p>Joined {formatDate(selectedUser.created_at)}</p>
+                      <div className="mt-3 flex flex-wrap justify-end gap-2">
+                        {selectedUser.is_banned ? (
+                          <Button
+                            onClick={unbanSelectedUser}
+                            disabled={userActionKey === `unban:${selectedUser.id}`}
+                            variant="secondary"
+                            className="bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/20"
+                          >
+                            {userActionKey === `unban:${selectedUser.id}` ? 'Unbanning...' : 'Unban User'}
+                          </Button>
+                        ) : (
+                          <Button
+                            onClick={banSelectedUser}
+                            disabled={userActionKey === `ban:${selectedUser.id}`}
+                            variant="secondary"
+                            className="bg-amber-500/15 text-amber-200 hover:bg-amber-500/20"
+                          >
+                            {userActionKey === `ban:${selectedUser.id}` ? 'Banning...' : 'Ban User'}
+                          </Button>
+                        )}
+                        <Button
+                          onClick={deleteSelectedUser}
+                          disabled={userActionKey === `delete:${selectedUser.id}`}
+                          variant="outline"
+                          className="border-red-500/30 bg-red-500/10 text-red-300 hover:bg-red-500/20"
+                        >
+                          {userActionKey === `delete:${selectedUser.id}` ? 'Deleting...' : 'Delete User'}
+                        </Button>
+                      </div>
                     </div>
                   </div>
 
@@ -534,6 +669,82 @@ export default function AdminPage() {
                       <p className="text-2xl font-bold mt-2 text-green-400">{selectedUser.received_recommendations?.length || 0}</p>
                     </div>
                   </div>
+                </div>
+
+                <div className="bg-white/5 border border-white/10 rounded-2xl p-6">
+                  <div className="flex items-start justify-between gap-4">
+                    <div>
+                      <h3 className="text-lg font-semibold mb-1 flex items-center gap-2">
+                        <BarChart3 className="w-5 h-5 text-primary" />
+                        Music DNA
+                      </h3>
+                      <p className="text-sm text-muted-foreground">
+                        Admin-only view of this user&apos;s taste profile from likes, ratings, and listening history.
+                      </p>
+                    </div>
+                    {selectedMusicDna?.week && (
+                      <span className="text-xs uppercase tracking-widest text-muted-foreground">
+                        {selectedMusicDna.week}
+                      </span>
+                    )}
+                  </div>
+
+                  {selectedMusicDna?.has_data ? (
+                    <div className="mt-5 space-y-5">
+                      <div className="grid grid-cols-2 xl:grid-cols-4 gap-4">
+                        <div className="rounded-xl bg-white/5 border border-white/10 p-4">
+                          <p className="text-xs uppercase tracking-widest text-muted-foreground">Tracks Analyzed</p>
+                          <p className="text-2xl font-bold mt-2 text-primary">{selectedMusicDna.total_tracks || 0}</p>
+                        </div>
+                        <div className="rounded-xl bg-white/5 border border-white/10 p-4">
+                          <p className="text-xs uppercase tracking-widest text-muted-foreground">Listening Events</p>
+                          <p className="text-2xl font-bold mt-2 text-blue-400">{selectedMusicDna.total_listens || 0}</p>
+                        </div>
+                        <div className="rounded-xl bg-white/5 border border-white/10 p-4">
+                          <p className="text-xs uppercase tracking-widest text-muted-foreground">Genres Found</p>
+                          <p className="text-2xl font-bold mt-2 text-emerald-400">{selectedGenres.length}</p>
+                        </div>
+                        <div className="rounded-xl bg-white/5 border border-white/10 p-4">
+                          <p className="text-xs uppercase tracking-widest text-muted-foreground">Mood Signals</p>
+                          <p className="text-2xl font-bold mt-2 text-fuchsia-400">{selectedMoods.length}</p>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 xl:grid-cols-3 gap-4">
+                        <div className="rounded-xl border border-white/10 bg-black/20 p-4">
+                          <p className="text-sm font-medium mb-3">Top Genres</p>
+                          {renderDnaMetricList(selectedGenres, 'No genre profile yet.')}
+                        </div>
+
+                        <div className="rounded-xl border border-white/10 bg-black/20 p-4">
+                          <p className="text-sm font-medium mb-3">Mood Profile</p>
+                          {renderDnaMetricList(selectedMoods, 'No mood profile yet.')}
+                        </div>
+
+                        <div className="rounded-xl border border-white/10 bg-black/20 p-4">
+                          <p className="text-sm font-medium mb-3">Top Artists</p>
+                          {selectedArtists.length ? (
+                            <div className="space-y-2">
+                              {selectedArtists.slice(0, 5).map((artist, index) => (
+                                <div key={`${artist.name}-${index}`} className="flex items-center justify-between gap-3 rounded-lg bg-white/5 px-3 py-2">
+                                  <span className="text-sm truncate">{normalizeText(artist.name, 'Unknown artist')}</span>
+                                  <span className="text-xs font-medium text-muted-foreground">{artist.count} pts</span>
+                                </div>
+                              ))}
+                            </div>
+                          ) : (
+                            <p className="text-sm text-muted-foreground">No artist profile yet.</p>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="mt-5 rounded-xl border border-dashed border-white/10 bg-black/20 p-5">
+                      <p className="text-sm text-muted-foreground">
+                        This user has not generated enough activity yet. Once they like, rate, or play music, their Music DNA will appear here.
+                      </p>
+                    </div>
+                  )}
                 </div>
 
                 <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">

@@ -18,7 +18,7 @@ import jwt
 import bcrypt
 import spotipy
 from spotipy.oauth2 import SpotifyClientCredentials
-from sqlalchemy import select, delete, func, and_, inspect
+from sqlalchemy import select, delete, func, and_, inspect, or_, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 from urllib import parse as urllib_parse
@@ -83,7 +83,7 @@ GOOGLE_CLIENT_ID = os.environ.get('GOOGLE_CLIENT_ID')
 BREVO_API_KEY = os.environ.get('BREVO_API_KEY')
 BREVO_SENDER_EMAIL = os.environ.get('BREVO_SENDER_EMAIL')
 BREVO_SENDER_NAME = os.environ.get('BREVO_SENDER_NAME', 'RHYTHMIQ')
-FRONTEND_URL = os.environ.get('FRONTEND_URL') or os.environ.get('RENDER_EXTERNAL_URL') or 'http://127.0.0.1:3000'
+FRONTEND_URL = os.environ.get('FRONTEND_URL') or os.environ.get('RENDER_EXTERNAL_URL') or 'http://localhost:3000'
 YOUTUBE_API_KEY = os.environ.get('YOUTUBE_API_KEY')
 YOUTUBE_SEARCH_CACHE_TTL = 60 * 60 * 12
 YOUTUBE_AUDIO_CACHE_TTL = 60 * 20
@@ -160,6 +160,13 @@ async def ensure_default_admin_accounts(db: AsyncSession) -> None:
     if changed:
         await db.commit()
 
+
+def ensure_runtime_schema(sync_conn) -> None:
+    inspector = inspect(sync_conn)
+    user_columns = {column["name"] for column in inspector.get_columns("users")}
+    if "is_banned" not in user_columns:
+        sync_conn.execute(text("ALTER TABLE users ADD COLUMN is_banned BOOLEAN NOT NULL DEFAULT FALSE"))
+
 app = FastAPI()
 api_router = APIRouter(prefix="/api")
 
@@ -169,6 +176,7 @@ async def startup() -> None:
     # Create tables automatically so a fresh local checkout can boot without manual setup.
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+        await conn.run_sync(ensure_runtime_schema)
 
     async with AsyncSessionLocal() as db:
         await ensure_default_admin_accounts(db)
@@ -763,6 +771,90 @@ def apply_taste_profile(likes: List[Like], ratings: List[Rating], history: List[
     }
 
 
+async def build_music_dna_for_user(user_id: str, db: AsyncSession, persist_snapshot: bool = False) -> dict:
+    likes_result = await db.execute(select(Like).where(Like.user_id == user_id))
+    ratings_result = await db.execute(select(Rating).where(Rating.user_id == user_id))
+    history_result = await db.execute(
+        select(ListeningHistory).where(ListeningHistory.user_id == user_id).order_by(ListeningHistory.played_at.desc()).limit(300)
+    )
+
+    likes = likes_result.scalars().all()
+    ratings = ratings_result.scalars().all()
+    history = history_result.scalars().all()
+
+    track_ids = set()
+    for like in likes:
+        track_ids.add(like.spotify_track_id)
+    for rating in ratings:
+        track_ids.add(rating.spotify_track_id)
+    for entry in history:
+        track_ids.add(entry.spotify_track_id)
+
+    if not track_ids:
+        return {
+            "genre_breakdown": {},
+            "mood_breakdown": {},
+            "top_artists": [],
+            "total_tracks": 0,
+            "total_listens": len(history),
+            "week": None,
+        }
+
+    weighted = apply_taste_profile(likes, ratings, history)
+
+    total_genre = sum(weighted["genre_counts"].values()) or 1
+    genre_breakdown = {
+        key: round(value / total_genre * 100, 1)
+        for key, value in sorted(weighted["genre_counts"].items(), key=lambda item: -item[1])[:10]
+    }
+
+    top_artists = [
+        {"name": key, "count": round(value, 1)}
+        for key, value in sorted(weighted["artist_counts"].items(), key=lambda item: -item[1])[:10]
+    ]
+
+    total_mood = sum(weighted["mood_scores"].values()) or 1
+    mood_breakdown = {
+        key: round(value / total_mood * 100, 1)
+        for key, value in sorted(weighted["mood_scores"].items(), key=lambda item: -item[1])[:8]
+    }
+
+    if not mood_breakdown:
+        mood_breakdown = {"Chill": 40, "Energetic": 35, "Happy": 25}
+
+    week_key = datetime.now(timezone.utc).strftime("%Y-W%U")
+
+    if persist_snapshot:
+        snapshot_result = await db.execute(
+            select(DNASnapshot).where(and_(DNASnapshot.user_id == user_id, DNASnapshot.week == week_key))
+        )
+        snapshot = snapshot_result.scalar_one_or_none()
+        if snapshot:
+            snapshot.genre_breakdown = genre_breakdown
+            snapshot.mood_breakdown = mood_breakdown
+            snapshot.top_artists = top_artists
+            snapshot.calculated_at = datetime.now(timezone.utc)
+        else:
+            db.add(DNASnapshot(
+                id=str(uuid.uuid4()),
+                user_id=user_id,
+                week=week_key,
+                genre_breakdown=genre_breakdown,
+                mood_breakdown=mood_breakdown,
+                top_artists=top_artists,
+            ))
+        await db.commit()
+
+    return {
+        "genre_breakdown": genre_breakdown,
+        "mood_breakdown": mood_breakdown,
+        "top_artists": top_artists,
+        "total_tracks": len(track_ids),
+        "total_listens": len(history),
+        "week": week_key,
+    }
+
+
 async def build_user_taste_profile(user_id: str, db: AsyncSession) -> dict:
     likes_result = await db.execute(select(Like).where(Like.user_id == user_id))
     ratings_result = await db.execute(select(Rating).where(Rating.user_id == user_id))
@@ -1162,6 +1254,7 @@ async def build_user_payload(user: User, db: AsyncSession) -> dict:
         "created_at": user.created_at.isoformat(),
         "email_verified": await is_email_verified(user.id, db),
         "is_admin": is_admin_user(user),
+        "is_banned": bool(user.is_banned),
     }
 
 
@@ -1900,6 +1993,8 @@ async def get_current_user(authorization: str = None, db: AsyncSession = Depends
         user = result.scalar_one_or_none()
         if not user:
             raise HTTPException(status_code=401, detail="User not found")
+        if user.is_banned:
+            raise HTTPException(status_code=403, detail="This account has been banned")
         return user
     except HTTPException:
         pass
@@ -1909,6 +2004,8 @@ async def get_current_user(authorization: str = None, db: AsyncSession = Depends
         if profile:
             user = await sync_supabase_user_profile(db, profile)
             await db.commit()
+            if user.is_banned:
+                raise HTTPException(status_code=403, detail="This account has been banned")
             return user
 
     raise HTTPException(status_code=401, detail="Invalid token")
@@ -1946,6 +2043,7 @@ async def admin_list_users(authorization: str = Query(None, alias="authorization
             "avatar_url": u.avatar_url,
             "created_at": u.created_at.isoformat() if u.created_at else None,
             "is_admin": is_admin_user(u),
+            "is_banned": bool(u.is_banned),
             "oauth_identities": [
                 {
                     "provider": o.provider,
@@ -1965,6 +2063,105 @@ async def admin_list_users(authorization: str = Query(None, alias="authorization
             ],
         })
     return out
+
+
+async def get_mutable_admin_target(user_id: str, acting_user: User, db: AsyncSession) -> User:
+    target_user_result = await db.execute(select(User).where(User.id == user_id))
+    target_user = target_user_result.scalar_one_or_none()
+    if not target_user:
+        raise HTTPException(status_code=404, detail="User not found")
+    if target_user.id == acting_user.id:
+        raise HTTPException(status_code=400, detail="You cannot perform this action on your own account")
+    if is_admin_user(target_user):
+        raise HTTPException(status_code=400, detail="Administrator accounts cannot be modified here")
+    return target_user
+
+
+async def delete_user_account(target_user: User, db: AsyncSession) -> None:
+    playlist_ids_result = await db.execute(select(Playlist.id).where(Playlist.user_id == target_user.id))
+    playlist_ids = playlist_ids_result.scalars().all()
+
+    if playlist_ids:
+        await db.execute(delete(PlaylistSong).where(PlaylistSong.playlist_id.in_(playlist_ids)))
+        await db.execute(delete(Playlist).where(Playlist.id.in_(playlist_ids)))
+
+    for model in [
+        Like,
+        Rating,
+        ListeningHistory,
+        DNASnapshot,
+        LyraMessage,
+        EmailVerification,
+        OAuthIdentity,
+        EmailCampaign,
+        UserLogin,
+        PasswordResetToken,
+    ]:
+        await db.execute(delete(model).where(model.user_id == target_user.id))
+
+    await db.execute(
+        delete(AdminRecommendation).where(
+            or_(
+                AdminRecommendation.admin_user_id == target_user.id,
+                AdminRecommendation.target_user_id == target_user.id,
+            )
+        )
+    )
+    await db.execute(delete(User).where(User.id == target_user.id))
+    await db.commit()
+
+
+@api_router.post("/admin/users/{user_id}/ban")
+async def admin_ban_user(
+    user_id: str,
+    authorization: str = Query(None, alias="authorization"),
+    db: AsyncSession = Depends(get_db),
+):
+    admin_user = await get_current_user(authorization, db)
+    if not is_admin_user(admin_user):
+        raise HTTPException(status_code=403, detail="Forbidden")
+
+    target_user = await get_mutable_admin_target(user_id, admin_user, db)
+    if target_user.is_banned:
+        return {"status": "already_banned"}
+
+    target_user.is_banned = True
+    await db.commit()
+    return {"status": "banned", "user_id": target_user.id}
+
+
+@api_router.post("/admin/users/{user_id}/unban")
+async def admin_unban_user(
+    user_id: str,
+    authorization: str = Query(None, alias="authorization"),
+    db: AsyncSession = Depends(get_db),
+):
+    admin_user = await get_current_user(authorization, db)
+    if not is_admin_user(admin_user):
+        raise HTTPException(status_code=403, detail="Forbidden")
+
+    target_user = await get_mutable_admin_target(user_id, admin_user, db)
+    if not target_user.is_banned:
+        return {"status": "already_active"}
+
+    target_user.is_banned = False
+    await db.commit()
+    return {"status": "active", "user_id": target_user.id}
+
+
+@api_router.delete("/admin/users/{user_id}")
+async def admin_delete_user(
+    user_id: str,
+    authorization: str = Query(None, alias="authorization"),
+    db: AsyncSession = Depends(get_db),
+):
+    admin_user = await get_current_user(authorization, db)
+    if not is_admin_user(admin_user):
+        raise HTTPException(status_code=403, detail="Forbidden")
+
+    target_user = await get_mutable_admin_target(user_id, admin_user, db)
+    await delete_user_account(target_user, db)
+    return {"status": "deleted", "user_id": user_id}
 
 
 @api_router.get("/admin/recommendations")
@@ -2123,17 +2320,23 @@ async def admin_user_statistics(authorization: str = Query(None, alias="authoriz
             select(UserLogin).where(UserLogin.user_id == u.id).order_by(UserLogin.logged_in_at.desc()).limit(1)
         )
         last_login = last_login_result.scalar_one_or_none()
+        music_dna = await build_music_dna_for_user(u.id, db)
 
         stats.append({
             "id": u.id,
             "username": u.username,
             "email": u.email,
             "created_at": u.created_at.isoformat() if u.created_at else None,
+            "is_banned": bool(u.is_banned),
             "likes_count": likes_count,
             "logins_count": logins_count,
             "listening_history_count": history_count,
             "last_login": last_login.logged_in_at.isoformat() if last_login and last_login.logged_in_at else None,
             "last_login_method": last_login.login_method if last_login else None,
+            "music_dna": {
+                **music_dna,
+                "has_data": bool(music_dna["total_tracks"]),
+            },
         })
 
     return {"user_statistics": sorted(stats, key=lambda x: x["logins_count"], reverse=True)}
@@ -2167,6 +2370,8 @@ async def login(req: LoginRequest, db: AsyncSession = Depends(get_db)):
     user = user_result.scalar_one_or_none()
     if not user or not bcrypt.checkpw(req.password.encode('utf-8'), user.password_hash.encode('utf-8')):
         raise HTTPException(status_code=401, detail="Invalid credentials")
+    if user.is_banned:
+        raise HTTPException(status_code=403, detail="This account has been banned")
 
     # Track login
     db.add(UserLogin(
@@ -2326,6 +2531,9 @@ async def google_login(req: GoogleLoginRequest, db: AsyncSession = Depends(get_d
         ))
         await db.commit()
         await db.refresh(user)
+
+    if user.is_banned:
+        raise HTTPException(status_code=403, detail="This account has been banned")
 
     # Track login
     db.add(UserLogin(
@@ -2960,100 +3168,7 @@ async def get_history(limit: int = 50, authorization: str = Query(None, alias="a
 @api_router.get("/dna")
 async def get_music_dna(authorization: str = Query(None, alias="authorization"), db: AsyncSession = Depends(get_db)):
     user = await get_current_user(authorization, db)
-
-    likes_result = await db.execute(select(Like).where(Like.user_id == user.id))
-    likes = likes_result.scalars().all()
-
-    ratings_result = await db.execute(select(Rating).where(Rating.user_id == user.id))
-    ratings = ratings_result.scalars().all()
-
-    history_result = await db.execute(
-        select(ListeningHistory).where(ListeningHistory.user_id == user.id).order_by(ListeningHistory.played_at.desc()).limit(300)
-    )
-    history = history_result.scalars().all()
-
-    track_ids = set()
-    for l in likes:
-        track_ids.add(l.spotify_track_id)
-    for r in ratings:
-        track_ids.add(r.spotify_track_id)
-    for h in history:
-        track_ids.add(h.spotify_track_id)
-
-    if not track_ids:
-        return {"genre_breakdown": {}, "mood_breakdown": {}, "top_artists": [], "total_tracks": 0}
-
-    genre_counts = {}
-    mood_scores = {}
-    artist_counts = {}
-
-    for like in likes:
-        profile = infer_track_profile(like.spotify_track_id, like.track_name, like.artist_name)
-        weight = 3.0
-        add_weighted_score(artist_counts, profile["artist_name"], weight)
-        for genre in profile["genres"]:
-            add_weighted_score(genre_counts, genre, weight)
-        for mood in profile["moods"]:
-            add_weighted_score(mood_scores, mood, weight)
-
-    for rating in ratings:
-        profile = infer_track_profile(rating.spotify_track_id, rating.track_name, rating.artist_name)
-        weight = 1.5 + (rating.stars * 0.7)
-        add_weighted_score(artist_counts, profile["artist_name"], weight)
-        for genre in profile["genres"]:
-            add_weighted_score(genre_counts, genre, weight)
-        for mood in profile["moods"]:
-            add_weighted_score(mood_scores, mood, weight)
-
-    for entry in history:
-        profile = infer_track_profile(entry.spotify_track_id, entry.track_name, entry.artist_name)
-        weight = history_weight(entry)
-        add_weighted_score(artist_counts, profile["artist_name"], weight)
-        for genre in profile["genres"]:
-            add_weighted_score(genre_counts, genre, weight)
-        for mood in profile["moods"]:
-            add_weighted_score(mood_scores, mood, weight)
-
-    total_genre = sum(genre_counts.values()) or 1
-    genre_breakdown = {k: round(v / total_genre * 100, 1) for k, v in sorted(genre_counts.items(), key=lambda x: -x[1])[:10]}
-
-    top_artists = [{"name": k, "count": round(v, 1)} for k, v in sorted(artist_counts.items(), key=lambda x: -x[1])[:10]]
-
-    total_mood = sum(mood_scores.values()) or 1
-    mood_breakdown = {k: round(v / total_mood * 100, 1) for k, v in sorted(mood_scores.items(), key=lambda x: -x[1])[:8]}
-
-    if not mood_breakdown:
-        mood_breakdown = {"Chill": 40, "Energetic": 35, "Happy": 25}
-
-    week_key = datetime.now(timezone.utc).strftime("%Y-W%U")
-    snapshot_result = await db.execute(
-        select(DNASnapshot).where(and_(DNASnapshot.user_id == user.id, DNASnapshot.week == week_key))
-    )
-    snapshot = snapshot_result.scalar_one_or_none()
-    if snapshot:
-        snapshot.genre_breakdown = genre_breakdown
-        snapshot.mood_breakdown = mood_breakdown
-        snapshot.top_artists = top_artists
-        snapshot.calculated_at = datetime.now(timezone.utc)
-    else:
-        db.add(DNASnapshot(
-            id=str(uuid.uuid4()),
-            user_id=user.id,
-            week=week_key,
-            genre_breakdown=genre_breakdown,
-            mood_breakdown=mood_breakdown,
-            top_artists=top_artists,
-        ))
-    await db.commit()
-
-    return {
-        "genre_breakdown": genre_breakdown,
-        "mood_breakdown": mood_breakdown,
-        "top_artists": top_artists,
-        "total_tracks": len(track_ids),
-        "total_listens": len(history),
-        "week": week_key,
-    }
+    return await build_music_dna_for_user(user.id, db, persist_snapshot=True)
 
 # ─── LYRA AI Assistant ───
 

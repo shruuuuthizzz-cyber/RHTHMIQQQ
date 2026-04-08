@@ -35,6 +35,7 @@ export default function AuthPage() {
   const { login, register, googleLogin } = useAuth();
   const navigate = useNavigate();
   const hostname = typeof window !== 'undefined' ? window.location.hostname : '';
+  const isLoopbackIpHost = ['127.0.0.1', '::1', '[::1]'].includes(hostname);
   const isPreviewHost = ['loca.lt', 'localtunnel.me', 'trycloudflare.com'].some((domain) => hostname.endsWith(domain));
   const canUseGoogleLogin = Boolean(googleClientId) && !isPreviewHost;
 
@@ -52,6 +53,16 @@ export default function AuthPage() {
       }
     }
   }, []);
+
+  useEffect(() => {
+    if (!canUseGoogleLogin || !isLoopbackIpHost || typeof window === 'undefined') {
+      return;
+    }
+
+    const nextUrl = new URL(window.location.href);
+    nextUrl.hostname = 'localhost';
+    window.location.replace(nextUrl.toString());
+  }, [canUseGoogleLogin, isLoopbackIpHost]);
 
   useEffect(() => {
     let active = true;
@@ -79,7 +90,7 @@ export default function AuthPage() {
   }, []);
 
   useEffect(() => {
-    if (!canUseGoogleLogin || !googleButtonRef.current) {
+    if (!canUseGoogleLogin || isLoopbackIpHost || !googleButtonRef.current) {
       return undefined;
     }
 
@@ -138,7 +149,7 @@ export default function AuthPage() {
     return () => {
       script.onload = null;
     };
-  }, [canUseGoogleLogin, googleLogin, navigate, isMobile]);
+  }, [canUseGoogleLogin, googleLogin, navigate, isLoopbackIpHost, isMobile]);
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -251,7 +262,7 @@ export default function AuthPage() {
             {mode === 'login' ? 'Sign in to your vibe' : 'Start your sound identity'}
           </h1>
           <p className="text-muted-foreground mb-6 text-sm md:text-base">
-            Spotify-style discovery, YouTube-backed playback, and a Music DNA that evolves with every song.
+            Spotify-style discovery, YouTube-backed playback, and recommendations shaped by every song you play.
           </p>
 
           <div className="mb-4 rounded-2xl border border-white/10 bg-white/[0.04] px-4 py-3 text-xs md:text-sm text-zinc-300">
@@ -262,7 +273,7 @@ export default function AuthPage() {
             )}
           </div>
 
-          {canUseGoogleLogin ? (
+          {canUseGoogleLogin && !isLoopbackIpHost ? (
             <div className="mb-6">
               <p className="text-xs md:text-sm uppercase tracking-[0.22em] text-zinc-500 mb-3">Quickest way in</p>
               <div ref={googleButtonRef} className="flex justify-center mb-3" />
@@ -273,6 +284,14 @@ export default function AuthPage() {
                 >
                   Use dedicated Google login page ->
                 </button>
+              </div>
+            </div>
+          ) : isLoopbackIpHost ? (
+            <div className="mb-6">
+              <p className="text-xs md:text-sm uppercase tracking-[0.22em] text-zinc-500 mb-3">Google Login</p>
+              <div className="text-center p-3 md:p-4 rounded-2xl border border-primary/20 bg-primary/10">
+                <p className="text-xs md:text-sm text-primary mb-1">Switching Google sign-in to `localhost`...</p>
+                <p className="text-xs text-zinc-300">Google login uses authorized origins, so local auth is redirected from `127.0.0.1` to `localhost` automatically.</p>
               </div>
             </div>
           ) : isPreviewHost ? (
