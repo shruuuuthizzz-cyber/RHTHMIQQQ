@@ -1,6 +1,6 @@
 import React from 'react';
 import { NavLink, useNavigate } from 'react-router-dom';
-import { Home, Search, Library, MessageCircle, Settings, LogOut, Music2, Mic, Shield } from 'lucide-react';
+import { Home, Search, Library, BarChart3, MessageCircle, Settings, LogOut, Music2, Mic, Shield } from 'lucide-react';
 import { useAuth } from '@/lib/AuthContext';
 import { ScrollArea } from '@/components/ui/scroll-area';
 
@@ -14,6 +14,7 @@ export const Sidebar = () => {
     { to: '/', icon: Home, label: 'Home' },
     { to: '/search', icon: Search, label: 'Search' },
     { to: '/library', icon: Library, label: 'Library' },
+    { to: '/dna', icon: BarChart3, label: 'Music DNA' },
     { to: '/lyra', icon: MessageCircle, label: 'LYRA AI' },
   ];
 
